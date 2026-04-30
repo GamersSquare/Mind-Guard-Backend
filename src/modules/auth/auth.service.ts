@@ -7,7 +7,7 @@ import { TokenPrefix, UserRole } from '@shared/enums';
 import { DoctorEntity } from './entities/doctor.entity';
 import { LoginDTO } from './dto';
 import { compareHash } from '@shared/utils';
-import { JwtService, JwtSignOptions } from '@nestjs/jwt';
+import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { Types } from 'mongoose';
 
@@ -37,34 +37,44 @@ export class AuthService {
   }
 
   async registerPatient(registerDTO: RegisterDTO) {
-    // Create patient
-    const patient: PatientEntity = await this.authFactory.createPatient(registerDTO);
-    // Generate JWT token
-    const token = this.createToken(patient._id, patient.email, patient.name, UserRole.PATIENT);
+  // 1. Build the entity
+  const patient: PatientEntity = await this.authFactory.createPatient(registerDTO);
 
-    // Save patient to database
-    const user = await this.patientRepository.create(patient);
+  // 2. ✅ Save FIRST — MongoDB assigns _id here
+  const savedUser = await this.patientRepository.create(patient);
 
-    return { message: 'Patient registered successfully', token };
+  // 3. ✅ Now _id exists — create token with the real database ID
+  const token = this.createToken(
+    savedUser._id,
+    savedUser.email,
+    savedUser.name,
+    UserRole.PATIENT,
+  );
+
+  return { message: 'Patient registered successfully', token };
+}
+
+async registerDoctor(registerDTO: RegisterDTO) {
+  if (await this.doctorRepository.findOne({ licenseNumber: registerDTO.licenseNumber })) {
+    throw new ConflictException('License number already in use');
   }
 
-  async registerDoctor(registerDTO: RegisterDTO) {
-    // Check if license number is already in use
-    if (await this.doctorRepository.findOne({ licenseNumber: registerDTO.licenseNumber })) {
-      throw new ConflictException('License number already in use');
-    }
+  // 1. Build the entity
+  const doctor: DoctorEntity = await this.authFactory.createDoctor(registerDTO);
 
-    // Create doctor
-    const doctor: DoctorEntity = await this.authFactory.createDoctor(registerDTO);
-    // Generate JWT token
-    const token = this.createToken(doctor._id, doctor.email, doctor.name, UserRole.DOCTOR);
+  // 2. ✅ Save FIRST — MongoDB assigns _id here
+  const savedUser = await this.doctorRepository.create(doctor);
 
-    // Save doctor to database
-    const user = await this.doctorRepository.create(doctor);
+  // 3. ✅ Now _id exists — create token with the real database ID
+  const token = this.createToken(
+    savedUser._id,
+    savedUser.email,
+    savedUser.name,
+    UserRole.DOCTOR,
+  );
 
-
-    return { message: 'Doctor registered successfully', token };
-  }
+  return { message: 'Doctor registered successfully', token };
+}
 
   async login(loginDTO: LoginDTO) {
     // Find user by email
@@ -81,28 +91,37 @@ export class AuthService {
   }
 
   createToken(_id: Types.ObjectId, email: string, name: string, role: UserRole) {
-    let jwtOptions: JwtSignOptions;
-    let prefix: string;
+  let secret: string;
+  let prefix: string;
 
-    if (role.toLowerCase() == UserRole.PATIENT.toLowerCase()) {
-      jwtOptions = {
-        secret: this.configService.get<string>('jwt.patient.secret'),
-      };
-      prefix = TokenPrefix.BEARER;
-    } else if (role.toLowerCase() == UserRole.DOCTOR.toLowerCase()) {
-      jwtOptions = {
-        secret: this.configService.get<string>('jwt.doctor.secret'),
-      };
-      prefix = TokenPrefix.DOCTOR;
-    } else {
-      throw new BadRequestException('Invalid role');
-    }
-
-    // Generate JWT token
-    let token = this.jwtService.sign({ _id, email, name, role }, jwtOptions);
-    // Add Bearer prefix to token
-    token = `${prefix} ${token}`;
-
-    return token;
+  if (role.toLowerCase() === UserRole.PATIENT.toLowerCase()) {
+    secret = this.configService.get<string>('PATIENT_ACCESS_JWT_SECRET')!;
+    prefix = TokenPrefix.BEARER;
+  } else if (role.toLowerCase() === UserRole.DOCTOR.toLowerCase()) {
+    secret = this.configService.get<string>('DOCTOR_ACCESS_JWT_SECRET')!;
+    prefix = TokenPrefix.BEARER; // ✅ force BEARER so Flutter can strip it
+  } else {
+    throw new BadRequestException('Invalid role');
   }
+
+  const token = this.jwtService.sign(
+    {
+      sub: _id.toString(),  // ✅ required by JwtStrategy
+      _id: _id.toString(),  // ✅ string, not ObjectId
+      email,
+      name,
+      role,
+    },
+    {
+      secret,
+      expiresIn: this.configService.get<string>(
+        (role.toLowerCase() === UserRole.PATIENT.toLowerCase()
+          ? 'PATIENT_ACCESS_JWT_EXPIRES_IN'
+          : 'DOCTOR_ACCESS_JWT_EXPIRES_IN') as any,
+      ) ?? '7d',
+    } as any,
+  );
+
+  return `${prefix} ${token}`;
+}
 }

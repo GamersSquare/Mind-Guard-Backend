@@ -8,6 +8,17 @@ import { SuccessResponseInterceptor } from '@common/interceptors';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
+
+  // install cors: npm i cors
+  const cors = require('cors');
+  app.use(cors({
+    origin: true,        
+    credentials: true,
+    methods: ['GET','POST','PUT','DELETE','OPTIONS'],
+    allowedHeaders: ['Content-Type','Authorization','Accept','X-Requested-With']
+  }));
+
+
   app.useGlobalFilters(new HttpExceptionFilter());
   app.useGlobalInterceptors(new SuccessResponseInterceptor());
   app.setGlobalPrefix('api');

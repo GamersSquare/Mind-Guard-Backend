@@ -1,8 +1,12 @@
 import { JwtPayload } from 'jsonwebtoken';
-import { CanActivate, ExecutionContext, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  CanActivate,
+  ExecutionContext,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { TokenPrefix } from '@shared/enums';
 import { UserRepository } from '@db/repositories';
 
 @Injectable()
@@ -17,32 +21,58 @@ export class AuthGuard implements CanActivate {
     const request = context.switchToHttp().getRequest();
     const authorization = request.headers.authorization;
 
-    // Handle missing authorization token
-    if (!authorization) throw new UnauthorizedException('Authorization token is missing');
+    // ── 1. Header present? ────────────────────────────────────────────
+    if (!authorization)
+      throw new UnauthorizedException('Authorization token is missing');
 
-    // Split the authorization header
+    // ── 2. Must be "Bearer <token>" ───────────────────────────────────
     const tokenArray = authorization.split(' ');
-    if (tokenArray.length !== 2) throw new UnauthorizedException('Invalid authorization token format');
-    const [prefix, token]: string[] = tokenArray;
-    // Handle invalid format
-    if (!prefix || !token) throw new UnauthorizedException('Invalid authorization token format');
+    if (tokenArray.length !== 2)
+      throw new UnauthorizedException('Invalid authorization token format');
 
-    let payload: JwtPayload;
-    // Validate token prefix
-    if (prefix.toLowerCase() == TokenPrefix.BEARER) {
-      payload = this.jwtService.verify(token, { secret: this.configService.get<string>('jwt.patient.secret') });
-    } else if (prefix.toLowerCase() == TokenPrefix.DOCTOR) {
-      payload = this.jwtService.verify(token, { secret: this.configService.get<string>('jwt.doctor.secret') });
-    } else {
+    const [prefix, token] = tokenArray;
+
+    if (!prefix || !token)
+      throw new UnauthorizedException('Invalid authorization token format');
+
+    if (prefix.toLowerCase() !== 'bearer')
       throw new UnauthorizedException('Invalid token prefix');
+
+    // ── 3. Decode WITHOUT verifying to read the role ──────────────────
+    const decoded = this.jwtService.decode(token) as JwtPayload | null;
+
+    if (!decoded || !decoded['role'])
+      throw new UnauthorizedException('Invalid token payload');
+
+    // ── 4. Pick the correct secret based on role ──────────────────────
+    const role = (decoded['role'] as string).toLowerCase();
+    let secret: string;
+
+    if (role === 'patient') {
+      secret = this.configService.get<string>('PATIENT_ACCESS_JWT_SECRET')!;
+    } else if (role === 'doctor') {
+      secret = this.configService.get<string>('DOCTOR_ACCESS_JWT_SECRET')!;
+    } else {
+      throw new UnauthorizedException('Unknown role in token');
     }
 
-    // Check for payload validity
-    if (!payload || !payload._id) throw new UnauthorizedException('Invalid token payload');
-    // Check if user exists in database
-    if (!(await this.userRepository.findById(payload._id))) throw new UnauthorizedException('User does not exist');
+    // ── 5. NOW verify with the correct secret ─────────────────────────
+    let payload: JwtPayload;
+    try {
+      payload = this.jwtService.verify(token, { secret });
+    } catch {
+      throw new UnauthorizedException('Invalid or expired token');
+    }
 
-    // Attach user info to request
+    // ── 6. Payload must have _id ──────────────────────────────────────
+    if (!payload._id)
+      throw new UnauthorizedException('Invalid token payload');
+
+    // ── 7. User must still exist in DB ────────────────────────────────
+    const user = await this.userRepository.findById(payload._id);
+    if (!user) throw new UnauthorizedException('User does not exist');
+
+    // ── 8. Attach to request for controllers ──────────────────────────
     request.user = payload;
 
     return true;
